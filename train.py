@@ -63,7 +63,7 @@ def learning_rate(t, phase_epoch, phase_epochs, progress):
 
 
 @torch.inference_mode()
-def validate(model, loader, device, phase, deadline=None):
+def validate(model, loader, device, phase, deadline=None, criterion=None, kl_scale=1.0):
     model.eval()
     totals, count = {}, 0
     for batch in loader:
@@ -79,6 +79,12 @@ def validate(model, loader, device, phase, deadline=None):
             metrics = image_metrics(output['rgb'], gt, output['gray'], output.get('gamut_scale'))
         for key, value in metrics.items():
             totals[key] = totals.get(key, 0.0) + value.sum().item()
+        if criterion is not None:
+            vloss, vterms = criterion(output, hazy, gt, phase, kl_scale=kl_scale)
+            bs = gt.shape[0]
+            totals['total'] = totals.get('total', 0.0) + vloss.item() * bs
+            for k, v in vterms.items():
+                totals[f'loss_{k}'] = totals.get(f'loss_{k}', 0.0) + v * bs
         count += gt.shape[0]
     if deadline is not None and time.monotonic() >= deadline:
         return None
@@ -336,7 +342,9 @@ def train(config, resume=None, init_weights=None, stop_after_epoch=None):
         if deadline is not None and time.monotonic() >= deadline:
             stop_for_time('budget reached before validation; incomplete epoch discarded')
             return
-        validation = validate(model, val_loader, device, phase, deadline) if do_validation else {}
+        validation = (validate(model, val_loader, device, phase, deadline,
+                               criterion=criterion, kl_scale=kl_scale)
+                      if do_validation else {})
         if validation is None:
             stop_for_time('budget reached during validation; incomplete epoch discarded')
             return
