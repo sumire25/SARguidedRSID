@@ -1,4 +1,4 @@
-"""Strictly paired MRSHaze PNG loading; validation is held out from train."""
+"""Strictly paired MRSHaze PNG loading with fixed split manifest and clean-pair identity sampling."""
 import json
 import random
 from pathlib import Path
@@ -88,8 +88,6 @@ def load_rgb(path):
 def load_sar(path, channels=1, scale=None, log1p=False):
     with Image.open(path) as image:
         array = np.asarray(image)
-    # PNG may store a one-channel rendering in RGB. Preserve selected channels
-    # for multichannel SAR instead of silently discarding a polarization.
     if array.ndim == 2:
         array = array[..., None]
     if array.ndim != 3 or array.shape[-1] not in (1, 2, 3, 4):
@@ -115,15 +113,18 @@ def load_sar(path, channels=1, scale=None, log1p=False):
 
 class MRSHazeDataset(Dataset):
     def __init__(self, records, crop_size=None, augment=False, sar_channels=1,
-                 sar_scale=None, sar_log1p=False):
+                 sar_scale=None, sar_log1p=False, clean_prob=0.0):
         self.records = records
         self.crop_size = crop_size
         self.augment = augment
+        self.clean_prob = float(clean_prob)
         self.sar_options = (sar_channels, sar_scale, sar_log1p)
         if not records:
             raise ValueError('Empty dataset')
         if crop_size is not None and crop_size < 8:
             raise ValueError('crop_size must be >= 8 or null')
+        if not 0.0 <= self.clean_prob < 1.0:
+            raise ValueError('clean_prob must be in [0, 1)')
 
     def __len__(self):
         return len(self.records)
@@ -140,20 +141,24 @@ class MRSHazeDataset(Dataset):
         h, w = images['hazy'].shape[-2:]
         if self.crop_size is not None:
             size = self.crop_size
-            # Apply precisely the same padding/crop/dihedral transform to all modalities.
             if h < size or w < size:
-                images = {k: F.pad(x, (0, max(0, size-w), 0, max(0, size-h)),
+                images = {k: F.pad(x, (0, max(0, size - w), 0, max(0, size - h)),
                                    mode='replicate') for k, x in images.items()}
                 h, w = max(size, h), max(size, w)
-            top = random.randint(0, h-size) if self.augment else (h-size)//2
-            left = random.randint(0, w-size) if self.augment else (w-size)//2
-            images = {k: x[:, top:top+size, left:left+size] for k, x in images.items()}
+            top = random.randint(0, h - size) if self.augment else (h - size) // 2
+            left = random.randint(0, w - size) if self.augment else (w - size) // 2
+            images = {k: x[:, top:top + size, left:left + size] for k, x in images.items()}
         if self.augment:
             turns, flip = random.randrange(4), random.randrange(2)
             images = {k: torch.rot90(x, turns, (-2, -1)) for k, x in images.items()}
             if flip:
                 images = {k: x.flip(-1) for k, x in images.items()}
-        return {**images, 'id': record['id']}
+        is_clean = 0.0
+        if self.augment and self.clean_prob > 0.0 and 'gt' in images:
+            if random.random() < self.clean_prob:
+                images['hazy'] = images['gt'].clone()
+                is_clean = 1.0
+        return {**images, 'id': record['id'], 'is_clean': torch.tensor(is_clean, dtype=torch.float32)}
 
 
 def dataset_options(config):
@@ -162,3 +167,7 @@ def dataset_options(config):
 
 def write_manifest(path, manifest):
     Path(path).write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+def load_manifest(path):
+    return json.loads(Path(path).read_text())

@@ -1,0 +1,77 @@
+experiment: e4_sar_twostage_ycc
+seed: 42
+mode: e2e
+run_dir: /kaggle/working/runs/e4_sar_twostage_ycc
+device: auto
+wandb:
+  enabled: true
+  project: sar-guided-rsid
+  entity: null
+data:
+  root: /kaggle/input/datasets/markosumire/mrshaze/MRSHaze
+  val_fraction: 0.1
+  split_seed: 42
+  split_manifest: null
+  crop_size: 256
+  sar_channels: 1
+  sar_scale: null
+  sar_log1p: false
+  clean_sample_prob: 0.0
+model:
+  arch: sar_twostage_ycc
+  width: 32
+  depth: 2
+  sar_channels: 1
+  use_sar: true
+  use_structure_features: true
+  use_haze_in_color: true
+  sar_frequency_mode: all
+  fusion_type: quality
+  color_fusion: add
+  use_sscm: false
+  sscm_pool_max: 32
+  gamut_map: true
+  sibf_mu_prior: -2.0
+  sibf_tau: 0.5
+  sibf_eps_min: 0.05
+  sibf_eps_max: 0.95
+train:
+  gray_epochs: 0
+  color_epochs: 0
+  joint_epochs: 30
+  max_hours: 10.5
+  batch_size: 6
+  num_workers: 2
+  lr: 0.0002
+  min_lr: 1.0e-06
+  gray_joint_lr_scale: 1.0
+  weight_decay: 0.0001
+  warmup_epochs: 2
+  accumulation_steps: 1
+  grad_clip: 1.0
+  amp: true
+  sar_dropout: 0.1
+  teacher_start: 0.0
+  val_every: 3
+  kl_warmup_epochs: 3
+  save_milestones: []
+  early_stopping_patience: null
+  early_stopping_min_delta: 0.01
+  max_train_batches: null
+  max_val_images: null
+loss:
+  gray: 1.0
+  gray_ssim: 0.2
+  edge: 0.1
+  rgb: 1.0
+  chroma: 0.5
+  rgb_ssim: 0.2
+  frequency: 0.05
+  gate: 0.05
+  gate_difference_scale: 0.25
+  use_ccl: false
+  cov: 0.0
+  sam: 0.0
+  kl: 0.0
+  csam_aux: 0.0
+  identity: 0.0

@@ -5,4 +5,7 @@ __pycache__/
 runs/
 results/
 *.pt
+*.zip
+wandb/
+kaggle/data/
 .ipynb_checkpoints/

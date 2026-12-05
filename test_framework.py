@@ -306,3 +306,153 @@ def test_training_resume_and_inference(dataset_root,tmp_path):
     from evaluate import evaluate
     result = evaluate(tmp_path/'predictions'/'rgb',dataset_root/'test'/'GT',tmp_path/'evaluated','cpu')
     assert result['images']==3
+
+
+# --- Thesis Framework Extended Unit & Sanity Tests (E0-E7, CIEDE2000, Stress Test) ---
+
+def test_ciede2000_sharma_2005_reference():
+    from graytocolor.color import ciede2000_from_lab, ciede2000
+    # Published Sharma, Wu, Dalal (2005) Table 1 reference pairs (kL=kC=kH=1)
+    pairs = [
+        ((50.0, 2.6772, -79.7751), (50.0, 0.0, -82.7485), 2.0425),
+        ((50.0, 3.1571, -77.2803), (50.0, 0.0, -82.7485), 2.8615),
+        ((50.0, -1.3802, -84.2814), (50.0, 0.0, -82.7485), 1.0000),
+        ((50.0, 2.49, -0.0010), (50.0, -2.49, 0.0009), 7.1792),
+        ((60.2574, -34.0099, 36.2677), (60.4626, -34.1751, 39.4387), 1.2644),
+    ]
+    for lab_a, lab_b, expected in pairs:
+        t1 = torch.tensor(lab_a, dtype=torch.float32).view(1, 3, 1, 1)
+        t2 = torch.tensor(lab_b, dtype=torch.float32).view(1, 3, 1, 1)
+        got = ciede2000_from_lab(t1, t2).item()
+        assert abs(got - expected) < 5e-4, f'Expected {expected}, got {got}'
+    rgb = torch.rand(2, 3, 12, 12)
+    assert ciede2000(rgb, rgb).max().item() < 1e-4
+
+
+@pytest.mark.parametrize('name,model_cfg,loss_overrides', [
+    ('E0_optical_rgb', {'arch': 'optical_rgb', 'width': 8, 'depth': 1, 'use_sar': False}, {}),
+    ('E1_sar_rgb', {'arch': 'sar_rgb', 'width': 8, 'depth': 1, 'use_sar': True}, {}),
+    ('E2_sar_rgb_csam', {'arch': 'sar_rgb_csam', 'width': 8, 'depth': 1, 'use_sar': True}, {'csam_aux': 0.1}),
+    ('E3_parallel_ycc', {'arch': 'sar_parallel_ycc', 'width': 8, 'depth': 1, 'use_sar': True}, {}),
+    ('E4_twostage', {'arch': 'sar_twostage_ycc', 'width': 8, 'depth': 1, 'use_sar': True}, {}),
+    ('E4r_restricted', {'arch': 'sar_twostage_ycc', 'width': 8, 'depth': 1, 'use_sar': True,
+                        'use_structure_features': False, 'use_haze_in_color': False}, {}),
+    ('E5_sibf', {'arch': 'sar_twostage_ycc', 'width': 8, 'depth': 1, 'use_sar': True,
+                 'fusion_type': 'sibf', 'sar_frequency_mode': 'high_only'}, {'kl': 0.001, 'identity': 0.5}),
+    ('E6_iclr', {'arch': 'sar_twostage_ycc', 'width': 8, 'depth': 1, 'use_sar': True,
+                 'color_fusion': 'mafm'}, {'use_ccl': True, 'cov': 0.2, 'sam': 0.1}),
+    ('E7_sscm', {'arch': 'sar_twostage_ycc', 'width': 8, 'depth': 1, 'use_sar': True,
+                 'use_sscm': True, 'sscm_pool_max': 8}, {}),
+])
+def test_all_thesis_architectures_forward_backward(name, model_cfg, loss_overrides):
+    from graytocolor.model import build_model
+    torch.manual_seed(7)
+    model = build_model(model_cfg).train()
+    hazy = torch.rand(2, 3, 24, 24)
+    sar = torch.rand(2, 1, 24, 24)
+    target = torch.rand(2, 3, 24, 24)
+    is_clean = torch.tensor([1.0, 0.0])
+    out = model(hazy, sar)
+    assert out['rgb'].shape == (2, 3, 24, 24)
+    assert out['gray'].shape == (2, 1, 24, 24)
+    assert out['rgb'].min() >= -1e-5 and out['rgb'].max() <= 1.0 + 1e-5
+    weights = load_config('mrshaze.yaml')['loss']
+    weights.update(loss_overrides)
+    loss, terms = RestorationLoss(weights, use_sar=model_cfg.get('use_sar', True))(
+        out, hazy, target, phase='joint', is_clean=is_clean, kl_scale=1.0)
+    assert torch.isfinite(loss), f'Nonfinite loss for {name}: {terms}'
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)
+    if name == 'E5_sibf':
+        assert out['aux_kl'].item() > 0
+    if name == 'E2_sar_rgb_csam':
+        assert len(out['aux_rgb']) == 2
+    if name == 'E7_sscm':
+        assert model.colorizer.sscm.gamma.grad is not None
+
+
+def test_e4r_colornet_invariant_to_sar_when_gray_fixed():
+    from graytocolor.model import build_model
+    model = build_model({
+        'arch': 'sar_twostage_ycc', 'width': 8, 'depth': 1,
+        'use_structure_features': False, 'use_haze_in_color': False,
+    }).eval()
+    hazy = torch.rand(1, 3, 16, 16)
+    fixed_gray = torch.rand(1, 1, 16, 16)
+    feats_a = [torch.rand(1, 8, 16, 16), torch.rand(1, 16, 8, 8), torch.rand(1, 32, 4, 4)]
+    feats_b = [torch.rand(1, 8, 16, 16), torch.rand(1, 16, 8, 8), torch.rand(1, 32, 4, 4)]
+    with torch.no_grad():
+        rgb_a, _ = model.colorizer(hazy, fixed_gray, feats_a, torch.zeros(1, 1, 16, 16))
+        rgb_b, _ = model.colorizer(hazy, fixed_gray, feats_b, torch.ones(1, 1, 16, 16))
+    torch.testing.assert_close(rgb_a, rgb_b, atol=0, rtol=0)
+
+
+def test_dws_kl_schedule_and_stress_test(dataset_root, tmp_path):
+    from graytocolor.losses import dws_kl_scale
+    from graytocolor.model import build_model
+    from graytocolor.stress_test import run_stress_test
+    assert dws_kl_scale(0, 30, warmup_epochs=2) == 0.0
+    assert dws_kl_scale(1, 30, warmup_epochs=2) == 0.0
+    assert 0.0 < dws_kl_scale(15, 30, warmup_epochs=2) < 1.0
+    assert abs(dws_kl_scale(29, 30, warmup_epochs=2) - 1.0) < 1e-6
+
+    cfg = tiny_config(dataset_root, tmp_path / 'st')
+    cfg['model']['arch'] = 'sar_twostage_ycc'
+    model = build_model(cfg['model']).eval()
+    stress, neg = run_stress_test(model, cfg, dataset_root, tmp_path / 'stress_out',
+                                  torch.device('cpu'), max_images=3, clear_images=2)
+    assert len(stress['conditions']) == 8
+    assert 'sar_permuted' in stress['deltas_vs_clean_sar']
+    assert 'mean_absolute_alteration_maa' in neg
+    assert (tmp_path / 'stress_out' / 'stress_test.json').is_file()
+
+
+def test_split_seed_independent_of_training_seed(dataset_root, tmp_path):
+    cfg1 = tiny_config(dataset_root, tmp_path / 's42')
+    cfg1['mode'] = 'e2e'
+    cfg1['seed'] = 42
+    cfg1['data']['split_seed'] = 42
+    cfg1['train'].update(gray_epochs=0, color_epochs=0, joint_epochs=1, max_hours=None)
+    train(cfg1)
+
+    cfg2 = copy.deepcopy(cfg1)
+    cfg2['run_dir'] = str(tmp_path / 's123')
+    cfg2['seed'] = 123
+    train(cfg2)
+    s1 = json.loads((tmp_path / 's42' / 'split.json').read_text())
+    s2 = json.loads((tmp_path / 's123' / 'split.json').read_text())
+    assert s1['train_ids'] == s2['train_ids'] and s1['val_ids'] == s2['val_ids']
+
+
+@pytest.mark.parametrize('arch_cfg', [
+    {'arch': 'sar_rgb', 'width': 8, 'depth': 1},
+    {'arch': 'sar_rgb_csam', 'width': 8, 'depth': 1},
+    {'arch': 'sar_parallel_ycc', 'width': 8, 'depth': 1},
+    {'arch': 'sar_twostage_ycc', 'width': 8, 'depth': 1, 'fusion_type': 'sibf',
+     'color_fusion': 'mafm', 'use_sscm': True, 'sscm_pool_max': 8},
+])
+def test_karpathy_overfit_tiny_batch(arch_cfg):
+    from graytocolor.model import build_model
+    torch.manual_seed(0)
+    model = build_model(arch_cfg).train()
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
+    weights = load_config('mrshaze.yaml')['loss']
+    weights.update({'kl': 0.001, 'csam_aux': 0.1, 'use_ccl': True, 'cov': 0.1, 'sam': 0.05})
+    crit = RestorationLoss(weights, use_sar=True)
+    # Structured synthetic scene (smooth spatial gradients + patches) so a tiny w=8 net can overfit
+    yy, xx = torch.meshgrid(torch.linspace(0, 1, 16), torch.linspace(0, 1, 16), indexing='ij')
+    gt = torch.stack([
+        torch.stack([0.2 + 0.6 * xx, 0.3 + 0.5 * yy, 0.7 - 0.4 * xx * yy]),
+        torch.stack([0.7 - 0.5 * yy, 0.2 + 0.6 * xx, 0.3 + 0.4 * (xx + yy) / 2]),
+    ])
+    hazy = (0.5 * gt + 0.4).clamp(0, 1)
+    sar = gt.mean(1, keepdim=True)
+    losses = []
+    for _ in range(50):
+        opt.zero_grad()
+        loss, _ = crit(model(hazy, sar), hazy, gt, kl_scale=0.5)
+        loss.backward()
+        opt.step()
+        losses.append(loss.item())
+    assert losses[-1] < losses[0] * 0.4, f'Failed to overfit tiny batch: {losses[0]:.4f} -> {losses[-1]:.4f}'

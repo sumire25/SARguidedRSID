@@ -1,4 +1,4 @@
-"""Configuration, reproducibility, and portable full-state checkpoints."""
+"""Configuration, reproducibility, portable checkpoints, and graceful W&B logging."""
 import copy
 import json
 import math
@@ -44,10 +44,16 @@ def validate_config(c):
         raise ValueError('Require 0 < min_lr <= lr and gray_joint_lr_scale > 0')
     if t['warmup_epochs'] < 0 or t['grad_clip'] <= 0 or t['weight_decay'] < 0:
         raise ValueError('Invalid optimizer settings')
+    patience = t.get('early_stopping_patience')
+    if patience is not None and (not isinstance(patience, int) or patience < 1):
+        raise ValueError('early_stopping_patience must be a positive integer or null')
     if c['loss']['gate_difference_scale'] <= 0:
         raise ValueError('gate_difference_scale must be > 0')
-    if any(not math.isfinite(float(v)) or v < 0 for v in c['loss'].values()):
-        raise ValueError('Loss weights must be finite and nonnegative')
+    for k, v in c['loss'].items():
+        if isinstance(v, bool):
+            continue
+        if not math.isfinite(float(v)) or float(v) < 0:
+            raise ValueError(f'Loss weight {k} must be finite and nonnegative')
     return c
 
 
@@ -68,8 +74,6 @@ def seed_everything(seed):
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-    # Deterministic CPU checks and reproducible sampling. Some CUDA kernels may
-    # remain nondeterministic; full bitwise GPU reproducibility is not promised.
     torch.backends.cudnn.benchmark = False
     torch.backends.cudnn.deterministic = True
 
@@ -101,6 +105,7 @@ def restore_rng(state, generator):
 
 def save_checkpoint(path, checkpoint):
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + '.tmp')
     torch.save(checkpoint, temp)
     os.replace(temp, path)
@@ -116,11 +121,12 @@ def load_checkpoint(path):
 def assert_resume_compatible(current, saved):
     def comparable(config):
         result = copy.deepcopy(config)
-        for key in ('run_dir', 'device'):
+        for key in ('run_dir', 'device', 'wandb'):
             result.pop(key, None)
-        result['data'].pop('root', None)  # Kaggle mount locations can change.
+        result['data'].pop('root', None)
+        result['data'].pop('split_manifest', None)
         result['train'].pop('num_workers', None)
-        result['train'].pop('max_hours', None)  # Per-session budget can change on resume.
+        result['train'].pop('max_hours', None)
         return result
     if comparable(current) != comparable(saved):
         raise ValueError('Resume settings differ from checkpoint. Use its config, or '
@@ -130,3 +136,58 @@ def assert_resume_compatible(current, saved):
 def append_json(path, record):
     with open(path, 'a') as stream:
         stream.write(json.dumps(record, allow_nan=False) + '\n')
+
+
+def active_parameters(model):
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
+def resolve_wandb_api_key():
+    key = os.environ.get('WANDB_API_KEY')
+    if key:
+        return key.strip()
+    try:
+        from kaggle_secrets import UserSecretsClient
+        secret = UserSecretsClient().get_secret('WANDB_API_KEY')
+        if secret:
+            return secret.strip()
+    except Exception:
+        pass
+    return None
+
+
+def init_wandb(config, run_dir, resume_id=None):
+    """Initialize Weights & Biases with graceful offline/disabled fallback."""
+    wb_cfg = config.get('wandb', {})
+    if not wb_cfg.get('enabled', False):
+        return None
+    try:
+        import wandb
+    except ImportError:
+        print('[W&B] wandb package not installed; continuing with local JSONL logging.', flush=True)
+        return None
+
+    api_key = resolve_wandb_api_key()
+    if not api_key:
+        print('[W&B] WANDB_API_KEY not found in env or Kaggle Secrets; continuing offline.', flush=True)
+        return None
+
+    try:
+        wandb.login(key=api_key, relogin=True)
+        exp_name = wb_cfg.get('name') or f"{config.get('experiment', Path(run_dir).name)}_s{config['seed']}"
+        run = wandb.init(
+            project=wb_cfg.get('project', 'sar-guided-rsid'),
+            entity=wb_cfg.get('entity') or None,
+            name=exp_name,
+            group=wb_cfg.get('group') or config.get('experiment'),
+            tags=wb_cfg.get('tags') or [config['model'].get('arch', 'sar_twostage_ycc')],
+            config=config,
+            dir=str(run_dir),
+            id=resume_id,
+            resume='allow',
+        )
+        print(f'[W&B] Active run: {run.name} (id={run.id})', flush=True)
+        return run
+    except Exception as exc:
+        print(f'[W&B] Failed to initialize ({exc}); continuing with local JSONL logging.', flush=True)
+        return None
