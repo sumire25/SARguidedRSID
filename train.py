@@ -419,6 +419,7 @@ def parse_args():
     parser.add_argument('--max-hours', type=float, help='Per-session training/validation time budget')
     parser.add_argument('--no-wandb', action='store_true', help='Disable Weights & Biases logging')
     parser.add_argument('--wandb-project', help='Override W&B project name')
+    parser.add_argument('--wandb-entity', help='Override W&B entity (personal username or team)')
     return parser.parse_args()
 
 
@@ -443,4 +444,6 @@ if __name__ == '__main__':
     if args.wandb_project:
         config.setdefault('wandb', {})['project'] = args.wandb_project
         config['wandb']['enabled'] = True
+    if args.wandb_entity:
+        config.setdefault('wandb', {})['entity'] = args.wandb_entity
     train(config, args.resume, args.init_weights, args.stop_after_epoch)

@@ -172,22 +172,40 @@ def init_wandb(config, run_dir, resume_id=None):
         print('[W&B] WANDB_API_KEY not found in env or Kaggle Secrets; continuing offline.', flush=True)
         return None
 
+    os.environ['WANDB_API_KEY'] = api_key
+    exp_name = wb_cfg.get('name') or f"{config.get('experiment', Path(run_dir).name)}_s{config['seed']}"
+    entity = wb_cfg.get('entity') or None
+    init_kwargs = {
+        'project': wb_cfg.get('project', 'sar-guided-rsid'),
+        'entity': entity,
+        'name': exp_name,
+        'group': wb_cfg.get('group') or config.get('experiment'),
+        'tags': wb_cfg.get('tags') or [config['model'].get('arch', 'sar_twostage_ycc')],
+        'config': config,
+        'dir': str(run_dir),
+    }
+    if resume_id:
+        init_kwargs['id'] = resume_id
+        init_kwargs['resume'] = 'allow'
+
     try:
-        wandb.login(key=api_key, relogin=True)
-        exp_name = wb_cfg.get('name') or f"{config.get('experiment', Path(run_dir).name)}_s{config['seed']}"
-        run = wandb.init(
-            project=wb_cfg.get('project', 'sar-guided-rsid'),
-            entity=wb_cfg.get('entity') or None,
-            name=exp_name,
-            group=wb_cfg.get('group') or config.get('experiment'),
-            tags=wb_cfg.get('tags') or [config['model'].get('arch', 'sar_twostage_ycc')],
-            config=config,
-            dir=str(run_dir),
-            id=resume_id,
-            resume='allow',
-        )
-        print(f'[W&B] Active run: {run.name} (id={run.id})', flush=True)
+        wandb.login(relogin=True)
+        run = wandb.init(**init_kwargs)
+        print(f'[W&B] Active run: {run.name} (entity={run.entity}, id={run.id})', flush=True)
         return run
     except Exception as exc:
+        # Academic/Org accounts sometimes default to an org entity that requires an
+        # org-scoped API key; retry automatically against the personal username entity.
+        if entity is None and 'organization API key' in str(exc):
+            try:
+                username = getattr(wandb.Api().viewer, 'username', None)
+                if username:
+                    print(f'[W&B] Org entity rejected personal key; retrying under personal entity "{username}"...', flush=True)
+                    init_kwargs['entity'] = username
+                    run = wandb.init(**init_kwargs)
+                    print(f'[W&B] Active run: {run.name} (entity={run.entity}, id={run.id})', flush=True)
+                    return run
+            except Exception as exc2:
+                exc = exc2
         print(f'[W&B] Failed to initialize ({exc}); continuing with local JSONL logging.', flush=True)
         return None

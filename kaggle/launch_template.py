@@ -7,12 +7,14 @@ Instructions for any Kaggle session (Single GPU: P100 or T4):
    (If omitted, training still runs cleanly and saves results_light_*.zip!)
 4. Set CONFIG and SEED below and click "Save & Run All (Commit)"!
 """
+import os
 import subprocess
 import sys
 
-# === EDIT ONLY THESE TWO LINES PER EXPERIMENT ===
-CONFIG = "configs/e4_sar_twostage_ycc.yaml"   # e0..e7 or e_final_150ep
-SEED = 42                                      # 42 (Wave 1), 123 or 456 (Wave 2 multi-seed)
+# === EDIT ONLY THESE LINES PER EXPERIMENT ===
+CONFIG = "configs/e0_optical_rgb.yaml"   # e0..e7 or e_final_composite_150ep
+SEED = 42                                # 42 (Wave 1), 123 or 456 (Wave 2 multi-seed)
+WANDB_ENTITY = None                      # Set e.g. "msumirer" (personal) or "msumirer-epcc" (with org/team API key)
 # === FOR 150-EPOCH CHAINED RUNS ONLY ===
 RESUME_PATH = None        # e.g. "/kaggle/input/<session1-output>/runs/e_final_s42/last.pt"
 STOP_AFTER_EPOCH = None   # Session 1: set 80 (with SKIP_EVAL=True); Session 2: set None
@@ -23,7 +25,12 @@ REPO_URL = "https://github.com/sumire25/SARguidedRSID.git"
 BRANCH = "thesis-framework"
 REPO_DIR = "/kaggle/working/SARguidedRSID"
 
-subprocess.run(["git", "clone", "--depth", "1", "--branch", BRANCH, REPO_URL, REPO_DIR], check=True)
+if not os.path.isdir(os.path.join(REPO_DIR, ".git")):
+    subprocess.run(["git", "clone", "--depth", "1", "--branch", BRANCH, REPO_URL, REPO_DIR], check=True)
+else:
+    subprocess.run(["git", "fetch", "--depth", "1", "origin", BRANCH], cwd=REPO_DIR, check=True)
+    subprocess.run(["git", "checkout", BRANCH], cwd=REPO_DIR, check=True)
+    subprocess.run(["git", "reset", "--hard", f"origin/{BRANCH}"], cwd=REPO_DIR, check=True)
 
 cmd = [
     sys.executable, "-u", f"{REPO_DIR}/kaggle/worker.py",
@@ -36,6 +43,8 @@ cmd = [
     "--max-hours", "10.5",
     "--wandb-project", "sar-guided-rsid",
 ]
+if WANDB_ENTITY:
+    cmd.extend(["--wandb-entity", WANDB_ENTITY])
 if RESUME_PATH:
     cmd.extend(["--resume", RESUME_PATH])
 if STOP_AFTER_EPOCH is not None:

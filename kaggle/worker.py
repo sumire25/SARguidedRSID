@@ -196,6 +196,7 @@ def main():
     parser.add_argument('--stress-images', type=int, default=200)
     parser.add_argument('--no-wandb', action='store_true')
     parser.add_argument('--wandb-project', default='sar-guided-rsid')
+    parser.add_argument('--wandb-entity', default=None)
     parser.add_argument('--upload-weights-wandb', action='store_true')
     parser.add_argument('--use-local-repo', action='store_true',
                         help='Skip git clone/fetch (for local dry runs)')
@@ -239,6 +240,8 @@ def main():
     cfg['train']['max_hours'] = args.max_hours
     cfg.setdefault('wandb', {})['enabled'] = not args.no_wandb
     cfg['wandb']['project'] = args.wandb_project
+    if args.wandb_entity:
+        cfg['wandb']['entity'] = args.wandb_entity
     cfg['wandb']['name'] = run_tag
     cfg['wandb']['group'] = exp_name
 
