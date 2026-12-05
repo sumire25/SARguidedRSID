@@ -189,7 +189,7 @@ def init_wandb(config, run_dir, resume_id=None):
         init_kwargs['resume'] = 'allow'
 
     try:
-        wandb.login(relogin=True)
+        wandb.login(key=api_key)
         run = wandb.init(**init_kwargs)
         print(f'[W&B] Active run: {run.name} (entity={run.entity}, id={run.id})', flush=True)
         return run
@@ -198,7 +198,7 @@ def init_wandb(config, run_dir, resume_id=None):
         # org-scoped API key; retry automatically against the personal username entity.
         if entity is None and 'organization API key' in str(exc):
             try:
-                username = getattr(wandb.Api().viewer, 'username', None)
+                username = getattr(wandb.Api(api_key=api_key).viewer, 'username', None)
                 if username:
                     print(f'[W&B] Org entity rejected personal key; retrying under personal entity "{username}"...', flush=True)
                     init_kwargs['entity'] = username

@@ -14,7 +14,7 @@ import sys
 # === EDIT ONLY THESE LINES PER EXPERIMENT ===
 CONFIG = "configs/e0_optical_rgb.yaml"   # e0..e7 or e_final_composite_150ep
 SEED = 42                                # 42 (Wave 1), 123 or 456 (Wave 2 multi-seed)
-WANDB_ENTITY = None                      # Set e.g. "msumirer" (personal) or "msumirer-epcc" (with org/team API key)
+WANDB_ENTITY = "msumirer-epcc"           # Your W&B team/entity (from Quickstart)
 # === FOR 150-EPOCH CHAINED RUNS ONLY ===
 RESUME_PATH = None        # e.g. "/kaggle/input/<session1-output>/runs/e_final_s42/last.pt"
 STOP_AFTER_EPOCH = None   # Session 1: set 80 (with SKIP_EVAL=True); Session 2: set None
@@ -24,6 +24,16 @@ SKIP_EVAL = False
 REPO_URL = "https://github.com/sumire25/SARguidedRSID.git"
 BRANCH = "thesis-framework"
 REPO_DIR = "/kaggle/working/SARguidedRSID"
+
+# Forward WANDB_API_KEY from Kaggle Secrets into env (optional; runs offline if absent)
+try:
+    from kaggle_secrets import UserSecretsClient
+    _wb_key = UserSecretsClient().get_secret("WANDB_API_KEY")
+    if _wb_key:
+        os.environ["WANDB_API_KEY"] = _wb_key.strip()
+        print("[Launcher] Loaded WANDB_API_KEY from Kaggle Secrets.", flush=True)
+except Exception:
+    print("[Launcher] WANDB_API_KEY secret not attached; will run with local logging.", flush=True)
 
 if not os.path.isdir(os.path.join(REPO_DIR, ".git")):
     subprocess.run(["git", "clone", "--depth", "1", "--branch", BRANCH, REPO_URL, REPO_DIR], check=True)
