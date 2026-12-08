@@ -183,7 +183,9 @@ def train(config, resume=None, init_weights=None, stop_after_epoch=None):
 
     if checkpoint:
         source = Path(resume).parent
-        for name in ('best.pt', 'best_gray.pt', 'best_color.pt', 'best_joint.pt'):
+        carry_names = ['best.pt', 'best_gray.pt', 'best_color.pt', 'best_joint.pt']
+        carry_names.extend(p.name for p in sorted(source.glob('epoch_*.pt')))
+        for name in carry_names:
             old_path, new_path = source / name, run_dir / name
             if old_path.is_file() and not new_path.exists():
                 old_best = load_checkpoint(old_path)

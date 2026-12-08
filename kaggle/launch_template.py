@@ -12,13 +12,14 @@ import subprocess
 import sys
 
 # === EDIT ONLY THESE LINES PER EXPERIMENT ===
-CONFIG = "configs/e4r_twostage_restricted.yaml"   # e0..e7 or e_final_composite_150ep
-SEED = 42                                # 42 (Wave 1), 123 or 456 (Wave 2 multi-seed)
-WANDB_ENTITY = "msumirer-epcc"           # Your W&B team/entity (from Quickstart)
-# === FOR 150-EPOCH CHAINED RUNS ONLY ===
-RESUME_PATH = None        # e.g. "/kaggle/input/<session1-output>/runs/e_final_s42/last.pt"
-STOP_AFTER_EPOCH = None   # Session 1: set 80 (with SKIP_EVAL=True); Session 2: set None
-SKIP_EVAL = False
+CONFIG = "configs/e_final_composite_150ep.yaml"  # e_final_composite_150ep | e_final_30ep | e2_sar_rgb_csam | e_ctrl_csam_150ep
+SEED = 42                                        # 42 (main), 123 or 456 (3-seed stability)
+WANDB_ENTITY = "msumirer-epcc"                   # Your W&B team/entity
+MAX_HOURS = 10.0                                 # Hard safety stop (< 12h Kaggle limit) so outputs ALWAYS save cleanly!
+# === FOR CHAINED 150-EPOCH RUNS ONLY ===
+RESUME_PATH = None        # Session 2/3: "/kaggle/input/<prev-session>/runs/e_final_composite_150ep_s42/last.pt"
+STOP_AFTER_EPOCH = None   # Optional cap (e.g. 50 or 100); or leave None to let MAX_HOURS=10.0 stop cleanly!
+SKIP_EVAL = False         # Set True on Session 1 & Session 2; set False on final Session 3!
 # ================================================
 
 REPO_URL = "https://github.com/sumire25/SARguidedRSID.git"
@@ -53,7 +54,7 @@ cmd = [
     "--use-local-repo",
     "--config", CONFIG,
     "--seed", str(SEED),
-    "--max-hours", "10.5",
+    "--max-hours", str(MAX_HOURS),
     "--wandb-project", "sar-guided-rsid",
 ]
 if WANDB_ENTITY:
