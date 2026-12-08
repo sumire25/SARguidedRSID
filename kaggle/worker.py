@@ -60,14 +60,15 @@ def setup_repository(repo_url, branch, repo_dir):
     return repo_dir, git_hash
 
 
-def save_sample_visuals(model, config, data_root, visuals_dir, device, count=5):
-    """Save 5 paired visual comparisons (hazy, sar, pred, gt) without writing 2,000 PNGs."""
+def save_sample_visuals(model, config, data_root, visuals_dir, device, count=12):
+    """Save deterministic paired visuals (hazy, sar, pred, gt) + perturbed/clear showcase maps."""
     import numpy as np
     from PIL import Image
     import torch
 
     from graytocolor.data import dataset_options, load_rgb, load_sar, paired_records
     from graytocolor.inference import predict
+    from graytocolor.stress_test import add_deterministic_noise, add_gamma_speckle
 
     def _write_png(tensor, path):
         arr = tensor.detach().float().clamp(0, 1).cpu().numpy()
@@ -82,18 +83,42 @@ def save_sample_visuals(model, config, data_root, visuals_dir, device, count=5):
     sar_opts = dataset_options(config)
     saved = []
     with torch.inference_mode():
-        for rec in picked:
+        for idx, rec in enumerate(picked):
             hazy = load_rgb(rec['hazy'])[None].to(device)
             sar = load_sar(rec['SAR'], *sar_opts.values())[None].to(device)
+            gt = load_rgb(rec['GT'])[None].to(device)
             pred = predict(model, hazy, sar)
             stem = rec['id']
-            pred_path = visuals_dir / f'pred_{stem}.png'
-            _write_png(pred['rgb'][0], pred_path)
+            _write_png(pred['rgb'][0], visuals_dir / f'pred_{stem}.png')
             shutil.copy2(rec['hazy'], visuals_dir / f'hazy_{stem}.png')
             shutil.copy2(rec['SAR'], visuals_dir / f'sar_{stem}.png')
             shutil.copy2(rec['GT'], visuals_dir / f'gt_{stem}.png')
+            # Save clear-sky & perturbed-SAR predictions on first 4 showcase scenes for Fig. 16-style maps
+            if idx < 4:
+                pred_clear = predict(model, gt, sar)
+                _write_png(pred_clear['rgb'][0], visuals_dir / f'clearpred_{stem}.png')
+                sar_noisy = add_deterministic_noise(sar, 0.10, 42000 + idx)
+                pred_noisy = predict(model, hazy, sar_noisy)
+                _write_png(pred_noisy['rgb'][0], visuals_dir / f'noisepred_{stem}.png')
+                sar_spk = add_gamma_speckle(sar, 1, 52000 + idx)
+                pred_spk = predict(model, hazy, sar_spk)
+                _write_png(pred_spk['rgb'][0], visuals_dir / f'speckle1pred_{stem}.png')
             saved.append(stem)
     return saved
+
+
+def measure_gflops_512(model, sar_channels, device):
+    """Measure exact single-image 512x512 GFLOPs using PyTorch FlopCounterMode."""
+    try:
+        import torch
+        from torch.utils.flop_counter import FlopCounterMode
+        hazy = torch.zeros(1, 3, 512, 512, device=device)
+        sar = torch.zeros(1, sar_channels, 512, 512, device=device)
+        with torch.inference_mode(), FlopCounterMode(display=False) as fc:
+            model(hazy, sar)
+        return round(fc.get_total_flops() / 1e9, 2)
+    except Exception:
+        return None
 
 
 def pack_light_bundle(run_dir, results_dir, zip_path):
@@ -267,7 +292,7 @@ def main():
     if not weights_path.is_file():
         raise FileNotFoundError(f'No checkpoint found in {run_dir}')
 
-    # 1. Exact full-frame float test evaluation (2,000 test pairs; skip writing 2,000 PNGs to save space/time)
+    # 1. Exact full-frame float test evaluation (2,000 test pairs; includes LPIPS if available)
     test_out = results_dir / 'test'
     infer_cmd = [
         sys.executable, '-u', 'infer.py',
@@ -277,10 +302,11 @@ def main():
         '--output-dir', str(test_out),
         '--device', args.device,
         '--no-save-images',
+        '--lpips',
     ]
     subprocess.run(infer_cmd, cwd=repo_dir, check=True)
 
-    # 2. Paired 8-condition SAR stress test + Clear-sky MAA + 5 sample visuals
+    # 2. Paired 10-condition SAR stress test (incl. Gamma speckle) + Clear-sky MAA + 12 sample visuals
     sys.path.insert(0, str(repo_dir))
     from graytocolor.model import build_model
     from graytocolor.runtime import load_checkpoint, select_device
@@ -291,11 +317,12 @@ def main():
     model = build_model(ckpt['config']['model']).to(dev).eval()
     model.load_state_dict(ckpt['model'])
 
+    gflops_512 = measure_gflops_512(model, ckpt['config']['model'].get('sar_channels', 1), dev)
     stress_report, neg_report = run_stress_test(
         model, ckpt['config'], data_root, results_dir / 'stress', dev,
         max_images=args.stress_images, clear_images=min(100, args.stress_images), seed=42,
     )
-    save_sample_visuals(model, ckpt['config'], data_root, results_dir / 'visuals', dev, count=5)
+    save_sample_visuals(model, ckpt['config'], data_root, results_dir / 'visuals', dev, count=12)
 
     # Also evaluate epoch_30.pt milestone automatically if present (for 150-ep runs!)
     milestone_30 = run_dir / 'epoch_30.pt'
@@ -309,7 +336,15 @@ def main():
             '--output-dir', str(results_dir / 'test_epoch30'),
             '--device', args.device,
             '--no-save-images',
+            '--lpips',
         ], cwd=repo_dir, check=True)
+        m30_ckpt = load_checkpoint(milestone_30)
+        m30_model = build_model(m30_ckpt['config']['model']).to(dev).eval()
+        m30_model.load_state_dict(m30_ckpt['model'])
+        run_stress_test(
+            m30_model, m30_ckpt['config'], data_root, results_dir / 'stress_epoch30', dev,
+            max_images=args.stress_images, clear_images=min(100, args.stress_images), seed=42,
+        )
 
     elapsed_hours = (time.time() - start_time) / 3600.0
     test_summary = json.loads((test_out / 'summary.json').read_text())
@@ -319,6 +354,7 @@ def main():
         'seed': seed,
         'arch': ckpt['config']['model'].get('arch', 'sar_twostage_ycc'),
         'active_parameters': test_summary.get('active_parameters'),
+        'gflops_512': gflops_512,
         'checkpoint_epoch': ckpt['epoch'],
         'branch': args.branch,
         'git_commit': git_hash,

@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 # === EDIT ONLY THESE LINES PER EXPERIMENT ===
-CONFIG = "configs/e0_optical_rgb.yaml"   # e0..e7 or e_final_composite_150ep
+CONFIG = "configs/e4r_twostage_restricted.yaml"   # e0..e7 or e_final_composite_150ep
 SEED = 42                                # 42 (Wave 1), 123 or 456 (Wave 2 multi-seed)
 WANDB_ENTITY = "msumirer-epcc"           # Your W&B team/entity (from Quickstart)
 # === FOR 150-EPOCH CHAINED RUNS ONLY ===
@@ -34,6 +34,9 @@ try:
         print("[Launcher] Loaded WANDB_API_KEY from Kaggle Secrets.", flush=True)
 except Exception:
     print("[Launcher] WANDB_API_KEY secret not attached; will run with local logging.", flush=True)
+
+# Optional LPIPS install for DehazeMamba Table II parity (never fails run if offline)
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "lpips"], check=False)
 
 if not os.path.isdir(os.path.join(REPO_DIR, ".git")):
     subprocess.run(["git", "clone", "--depth", "1", "--branch", BRANCH, REPO_URL, REPO_DIR], check=True)

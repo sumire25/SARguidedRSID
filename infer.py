@@ -57,6 +57,16 @@ def run(args):
 
     rows = []
     amp = args.amp and device.type == 'cuda'
+    lpips_models = {}
+    if getattr(args, 'lpips', False):
+        try:
+            import lpips as lpips_lib
+            for net_name in ('alex', 'vgg'):
+                lpips_models[net_name] = lpips_lib.LPIPS(net=net_name, verbose=False).to(device).eval()
+            print('[Infer] Enabled LPIPS evaluation (alex & vgg).', flush=True)
+        except Exception as exc:
+            print(f'[Infer] LPIPS unavailable ({exc}); skipping LPIPS.', flush=True)
+
     with torch.inference_mode():
         for i, batch in enumerate(loader):
             hazy, sar = [batch[k].to(device) for k in ('hazy', 'sar')]
@@ -74,6 +84,11 @@ def run(args):
                     prediction['rgb'], gt, prediction['gray'], prediction.get('gamut_scale')
                 ).items():
                     row[key] = value.item()
+                if lpips_models:
+                    p_norm = prediction['rgb'].float().clamp(0, 1) * 2.0 - 1.0
+                    g_norm = gt.float().clamp(0, 1) * 2.0 - 1.0
+                    for net_name, fn in lpips_models.items():
+                        row[f'lpips_{net_name}'] = fn(p_norm, g_norm).mean().item()
                 for key, value in image_metrics(hazy, gt).items():
                     row[f'hazy_{key}'] = value.item()
             rows.append(row)
@@ -127,6 +142,7 @@ def parse_args():
                         help='Compute exact float metrics without writing 2,000 PNGs')
     parser.add_argument('--no-gt', action='store_true', help='Inference with hazy and SAR folders only')
     parser.add_argument('--amp', action='store_true', help='Optional fp16 inference on CUDA')
+    parser.add_argument('--lpips', action='store_true', help='Compute LPIPS (alex & vgg) if lpips package installed')
     parser.add_argument('--limit', type=int, help='Development subset, not a benchmark')
     return parser.parse_args()
 

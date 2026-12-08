@@ -213,7 +213,8 @@ class SIBFFusion(nn.Module):
         haze = 1.0 - m_clear
         opt_safe = optical * m_clear + opt_pure * haze
         f_main = self.fuse(torch.cat((opt_safe, sar_pure * haze), dim=1))
-        fused = (1.0 - m_clear) * f_main + self.lambda_skip * (self.dirac_skip(optical) * m_clear)
+        # Preserve residual optical path in hazy regions while locking clear-sky identity via Dirac skip.
+        fused = haze * (opt_safe + f_main) + self.lambda_skip * (self.dirac_skip(optical) * m_clear)
         return fused, haze, kl_sar + kl_opt
 
 

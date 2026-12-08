@@ -33,6 +33,15 @@ def add_deterministic_noise(sar, sigma, seed):
     return (sar.float() + sigma * noise).clamp(0.0, 1.0).to(sar.dtype)
 
 
+def add_gamma_speckle(sar, looks, seed):
+    """Multiplicative L-look Gamma speckle (mean=1, var=1/L), modeling un-denoised Sentinel-1 SAR."""
+    gen = torch.Generator(device='cpu').manual_seed(int(seed))
+    # Sum of L unit-mean exponential variates divided by L follows Gamma(L, L)
+    u = torch.rand((int(looks), *sar.shape), generator=gen, dtype=torch.float32).clamp_min(1e-7)
+    speckle = (-torch.log(u)).mean(dim=0).to(sar.device)
+    return (sar.float() * speckle).clamp(0.0, 1.0).to(sar.dtype)
+
+
 @torch.inference_mode()
 def run_stress_test(model, config, data_root, output_dir, device,
                     max_images=200, clear_images=100, seed=42, tile_size=0, overlap=32):
@@ -55,6 +64,8 @@ def run_stress_test(model, config, data_root, output_dir, device,
         'clean_sar',
         'sar_noise_003',
         'sar_noise_010',
+        'sar_speckle_4look',
+        'sar_speckle_1look',
         'sar_shift_2px',
         'sar_shift_4px',
         'sar_permuted',
@@ -77,6 +88,8 @@ def run_stress_test(model, config, data_root, output_dir, device,
             'clean_sar': sar,
             'sar_noise_003': add_deterministic_noise(sar, 0.03, seed * 10000 + idx),
             'sar_noise_010': add_deterministic_noise(sar, 0.10, seed * 20000 + idx),
+            'sar_speckle_4look': add_gamma_speckle(sar, 4, seed * 30000 + idx),
+            'sar_speckle_1look': add_gamma_speckle(sar, 1, seed * 40000 + idx),
             'sar_shift_2px': shift_tensor(sar, dy * 2, dx * 2),
             'sar_shift_4px': shift_tensor(sar, dy * 4, dx * 4),
             'sar_permuted': sar_perm,

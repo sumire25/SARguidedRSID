@@ -16,7 +16,7 @@ data:
   sar_channels: 1
   sar_scale: null
   sar_log1p: false
-  clean_sample_prob: 0.15
+  clean_sample_prob: 0.05
 model:
   arch: sar_twostage_ycc
   width: 32
@@ -25,14 +25,14 @@ model:
   use_sar: true
   use_structure_features: true
   use_haze_in_color: true
-  sar_frequency_mode: high_only
+  sar_frequency_mode: all
   fusion_type: sibf
   color_fusion: mafm
-  use_sscm: true
+  use_sscm: false
   sscm_pool_max: 32
   gamut_map: true
-  sibf_mu_prior: -2.0
-  sibf_tau: 0.5
+  sibf_mu_prior: -0.5
+  sibf_tau: 0.25
   sibf_eps_min: 0.05
   sibf_eps_max: 0.95
 train:
@@ -43,7 +43,7 @@ train:
   batch_size: 6
   num_workers: 2
   lr: 0.0002
-  min_lr: 1.0e-06
+  min_lr: 0.000001
   gray_joint_lr_scale: 1.0
   weight_decay: 0.0001
   warmup_epochs: 5
@@ -73,6 +73,6 @@ loss:
   use_ccl: true
   cov: 0.2
   sam: 0.1
-  kl: 0.001
+  kl: 0.0002
   csam_aux: 0.0
-  identity: 0.5
+  identity: 0.25

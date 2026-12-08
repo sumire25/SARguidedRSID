@@ -402,7 +402,9 @@ def test_dws_kl_schedule_and_stress_test(dataset_root, tmp_path):
     model = build_model(cfg['model']).eval()
     stress, neg = run_stress_test(model, cfg, dataset_root, tmp_path / 'stress_out',
                                   torch.device('cpu'), max_images=3, clear_images=2)
-    assert len(stress['conditions']) == 8
+    assert len(stress['conditions']) == 10
+    assert 'sar_speckle_4look' in stress['deltas_vs_clean_sar']
+    assert 'sar_speckle_1look' in stress['deltas_vs_clean_sar']
     assert 'sar_permuted' in stress['deltas_vs_clean_sar']
     assert 'mean_absolute_alteration_maa' in neg
     assert (tmp_path / 'stress_out' / 'stress_test.json').is_file()
